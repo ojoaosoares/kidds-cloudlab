@@ -70,7 +70,7 @@ NGX
       [ "$ah" = "$CLIENT_HOST" ] && continue
       ssh $SSH_OPTS "$ah" "python3 -c 'import aioquic' 2>/dev/null || pip3 install --break-system-packages -q aioquic || true"
     done
-    ssh $SSH_OPTS "$SERVER_HOST" "python3 -c 'import aioquic' 2>/dev/null || pip3 install --break-system-packages -q aioquic || true; sudo pkill -f h3_echo_server.py 2>/dev/null || true; sudo setsid -f python3 /local/repository/scripts/h3_echo_server.py --host $TARGET_IP --port $QUIC_PORT </dev/null >/tmp/h3_srv.log 2>&1; sleep 0.5"
+    ssh $SSH_OPTS "$SERVER_HOST" "python3 -c 'import aioquic' 2>/dev/null || sudo pip3 install --break-system-packages -q aioquic || true; sudo pkill -f '[h]3_echo_server.py' 2>/dev/null || true; sudo setsid -f python3 /local/repository/scripts/h3_echo_server.py --host $TARGET_IP --port $QUIC_PORT </dev/null >/tmp/h3_srv.log 2>&1; sleep 0.5"
   fi
 }
 
@@ -83,10 +83,10 @@ run_scenario() {
 
   echo "=== [$name] proto=$proto port=$port vec=$vec iat=${iat}s chunk=${cmin}..${cmax} win=${wmin}..${wmax} extra=${extra} socks=$socks mixed=$mixed ==="
 
-  ssh $SSH_OPTS "$CLIENT_HOST" "sudo pkill -f 'slowloris_suite.py|slow_quic_suite.py' 2>/dev/null || true; sudo pkill -x wrk 2>/dev/null || true"
+  ssh $SSH_OPTS "$CLIENT_HOST" "sudo pkill -f '[s]lowloris_suite.py|[s]low_quic_suite.py' 2>/dev/null || true; sudo pkill -x wrk 2>/dev/null || true"
   for ah in $ATTACKER_HOST; do
     [ "$ah" = "$CLIENT_HOST" ] && continue
-    ssh $SSH_OPTS "$ah" "sudo pkill -f 'slowloris_suite.py|slow_quic_suite.py' 2>/dev/null || true"
+    ssh $SSH_OPTS "$ah" "sudo pkill -f '[s]lowloris_suite.py|[s]low_quic_suite.py' 2>/dev/null || true"
   done
   ssh $SSH_OPTS "$KIDDS_HOST" "sudo pkill -x tcpdump 2>/dev/null || true; sudo rm -f $pcap_remote; sudo setsid -f tcpdump -i $KIDDS_IF -s 160 -w $pcap_remote '$bpf_filter' </dev/null >/dev/null 2>&1"
   sleep 1
