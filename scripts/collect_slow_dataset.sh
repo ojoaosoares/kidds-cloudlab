@@ -14,8 +14,9 @@ KIDDS_HOST="${KIDDS_HOST:?Ex: user@ms1112.utah.cloudlab.us}"
 SERVER_HOST="${SERVER_HOST:?Ex: user@ms1117.utah.cloudlab.us}"
 
 TARGET_IP="${TARGET_IP:-10.10.2.2}"
-DUR_BEN="${DUR_BEN:-20}"
-DUR_ATK="${DUR_ATK:-20}"
+DUR_BEN="${DUR_BEN:-12}"
+DUR_ATK="${DUR_ATK:-12}"
+MAX_PKTS="${MAX_PKTS:-40000}"
 ENABLE_QUIC="${ENABLE_QUIC:-1}"
 QUIC_PORT="${QUIC_PORT:-4433}"
 OUT_DIR="${OUT_DIR:-./datasets/slow_real_$(date +%Y%m%d_%H%M%S)}"
@@ -41,6 +42,9 @@ ensure_server_ready() {
 
   ssh $SSH_OPTS "$SERVER_HOST" "
     sudo mkdir -p /var/www/html /etc/nginx/ssl
+    if [ ! -f /var/www/html/index.html ]; then
+      echo 'ok' | sudo tee /var/www/html/index.html >/dev/null
+    fi
     if [ ! -f /var/www/html/large.bin ]; then
       sudo dd if=/dev/zero of=/var/www/html/large.bin bs=1M count=8 status=none
     fi
@@ -90,7 +94,7 @@ run_scenario() {
     [ "$ah" = "$CLIENT_HOST" ] && continue
     ssh $SSH_OPTS "$ah" "sudo pkill -f '[s]lowloris_suite.py|[s]low_quic_suite.py' 2>/dev/null || true"
   done
-  ssh $SSH_OPTS "$KIDDS_HOST" "sudo pkill -x tcpdump 2>/dev/null || true; sudo rm -f $pcap_remote; sudo setsid -f tcpdump -i $KIDDS_IF -s 160 -w $pcap_remote '$bpf_filter' </dev/null >/dev/null 2>&1"
+  ssh $SSH_OPTS "$KIDDS_HOST" "sudo pkill -x tcpdump 2>/dev/null || true; sudo rm -f $pcap_remote; sudo setsid -f tcpdump -i $KIDDS_IF -s 120 -c $MAX_PKTS -w $pcap_remote '$bpf_filter' </dev/null >/dev/null 2>&1"
   sleep 1
 
   # Trafego benigno (puro ou background em cenario misto)
