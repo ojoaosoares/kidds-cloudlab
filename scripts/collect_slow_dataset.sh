@@ -14,17 +14,19 @@ KIDDS_HOST="${KIDDS_HOST:?Ex: user@ms1112.utah.cloudlab.us}"
 SERVER_HOST="${SERVER_HOST:?Ex: user@ms1117.utah.cloudlab.us}"
 
 TARGET_IP="${TARGET_IP:-10.10.2.2}"
-DUR_BEN="${DUR_BEN:-12}"
-DUR_ATK="${DUR_ATK:-12}"
-MAX_PKTS="${MAX_PKTS:-40000}"
+DUR_BEN="${DUR_BEN:-8}"
+DUR_ATK="${DUR_ATK:-8}"
+MAX_PKTS="${MAX_PKTS:-20000}"
 ENABLE_QUIC="${ENABLE_QUIC:-1}"
 QUIC_PORT="${QUIC_PORT:-4433}"
 OUT_DIR="${OUT_DIR:-./datasets/slow_real_$(date +%Y%m%d_%H%M%S)}"
-SSH_OPTS="${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=10}"
+SSH_OPTS="${SSH_OPTS:--o ProxyJump=none -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=10 -o ControlMaster=auto -o ControlPersist=120 -o ControlPath=/tmp/cm-%r@%h:%p}"
 
 mkdir -p "$OUT_DIR/pcaps"
 MANIFEST="$OUT_DIR/manifest.csv"
-echo "scenario,protocol,port,vector,iat_s,chunk_range,win_range,extra,sockets,mixed_benign,label,pcap_file" > "$MANIFEST"
+if [ ! -f "$MANIFEST" ]; then
+  echo "scenario,protocol,port,vector,iat_s,chunk_range,win_range,extra,sockets,mixed_benign,label,pcap_file" > "$MANIFEST"
+fi
 
 KIDDS_IF=$(ssh $SSH_OPTS "$KIDDS_HOST" "ip -o -4 addr show | awk '/10\.10\.1\.2/{print \$2; exit}'")
 [ -n "$KIDDS_IF" ] || { echo "ERRO: interface 10.10.1.2 nao encontrada em $KIDDS_HOST"; exit 1; }
@@ -86,6 +88,10 @@ run_scenario() {
   local pcap_local="$OUT_DIR/pcaps/${name}.pcap"
   local bpf_filter="tcp port ${port}"
   [ "$proto" = "quic" ] && bpf_filter="udp port ${port}"
+
+  if grep -q "^${name}," "$MANIFEST" 2>/dev/null && [ -s "$pcap_local" ]; then
+    return 0
+  fi
 
   echo "=== [$name] proto=$proto port=$port vec=$vec iat=${iat}s chunk=${cmin}..${cmax} win=${wmin}..${wmax} extra=${extra} socks=$socks mixed=$mixed ==="
 
