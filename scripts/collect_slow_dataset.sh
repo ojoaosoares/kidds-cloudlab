@@ -19,7 +19,7 @@ DUR_ATK="${DUR_ATK:-20}"
 ENABLE_QUIC="${ENABLE_QUIC:-1}"
 QUIC_PORT="${QUIC_PORT:-4433}"
 OUT_DIR="${OUT_DIR:-./datasets/slow_real_$(date +%Y%m%d_%H%M%S)}"
-SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=10"
+SSH_OPTS="${SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=10}"
 
 mkdir -p "$OUT_DIR/pcaps"
 MANIFEST="$OUT_DIR/manifest.csv"
@@ -30,6 +30,15 @@ KIDDS_IF=$(ssh $SSH_OPTS "$KIDDS_HOST" "ip -o -4 addr show | awk '/10\.10\.1\.2/
 echo "[+] Middlebox iface: $KIDDS_IF"
 
 ensure_server_ready() {
+  # Configura roteamento L3 pelo middlebox kidds (10.10.1.2 <-> 10.10.2.1)
+  ssh $SSH_OPTS "$KIDDS_HOST" "sudo sysctl -qw net.ipv4.ip_forward=1"
+  ssh $SSH_OPTS "$CLIENT_HOST" "IF=\$(ip -o -4 addr show | awk '/10\.10\.1\./{print \$2; exit}'); sudo ip route replace 10.10.2.0/24 via 10.10.1.2 dev \$IF"
+  for ah in $ATTACKER_HOST; do
+    [ "$ah" = "$CLIENT_HOST" ] && continue
+    ssh $SSH_OPTS "$ah" "IF=\$(ip -o -4 addr show | awk '/10\.10\.1\./{print \$2; exit}'); sudo ip route replace 10.10.2.0/24 via 10.10.1.2 dev \$IF"
+  done
+  ssh $SSH_OPTS "$SERVER_HOST" "IF=\$(ip -o -4 addr show | awk '/10\.10\.2\./{print \$2; exit}'); sudo ip route replace 10.10.1.0/24 via 10.10.2.1 dev \$IF"
+
   ssh $SSH_OPTS "$SERVER_HOST" "
     sudo mkdir -p /var/www/html /etc/nginx/ssl
     if [ ! -f /var/www/html/large.bin ]; then
@@ -40,7 +49,20 @@ ensure_server_ready() {
         -keyout /etc/nginx/ssl/self.key -out /etc/nginx/ssl/self.crt \
         -subj '/CN=kidds.local' >/dev/null 2>&1
     fi
-    sudo systemctl restart nginx
+    sudo tee /etc/nginx/sites-available/kidds_tls >/dev/null <<'NGX'
+server {
+    listen 80 default_server;
+    listen 443 ssl default_server;
+    ssl_certificate /etc/nginx/ssl/self.crt;
+    ssl_certificate_key /etc/nginx/ssl/self.key;
+    root /var/www/html;
+    client_max_body_size 16M;
+    location / { try_files \$uri \$uri/ =404; }
+    error_page 405 =200 \$uri;
+}
+NGX
+    sudo ln -sf /etc/nginx/sites-available/kidds_tls /etc/nginx/sites-enabled/default
+    sudo nginx -t >/dev/null 2>&1 && sudo systemctl restart nginx
   "
   if [ "$ENABLE_QUIC" = "1" ]; then
     ssh $SSH_OPTS "$CLIENT_HOST" "python3 -c 'import aioquic' 2>/dev/null || pip3 install --break-system-packages -q aioquic || true"
@@ -48,7 +70,7 @@ ensure_server_ready() {
       [ "$ah" = "$CLIENT_HOST" ] && continue
       ssh $SSH_OPTS "$ah" "python3 -c 'import aioquic' 2>/dev/null || pip3 install --break-system-packages -q aioquic || true"
     done
-    ssh $SSH_OPTS "$SERVER_HOST" "python3 -c 'import aioquic' 2>/dev/null || pip3 install --break-system-packages -q aioquic || true"
+    ssh $SSH_OPTS "$SERVER_HOST" "python3 -c 'import aioquic' 2>/dev/null || pip3 install --break-system-packages -q aioquic || true; sudo pkill -f h3_echo_server.py 2>/dev/null || true; sudo setsid -f python3 /local/repository/scripts/h3_echo_server.py --host $TARGET_IP --port $QUIC_PORT </dev/null >/tmp/h3_srv.log 2>&1; sleep 0.5"
   fi
 }
 
