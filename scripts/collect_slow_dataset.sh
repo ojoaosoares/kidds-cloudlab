@@ -3,11 +3,13 @@
 # Variando vetor (headers, body, read, mixed), IAT (50ms..8s), tamanho de chunk (1..512B),
 # concorrencia e trafego puro/misto.
 #
-# Uso (rodar da estacao de trabalho, apos /local/setup-state/done nos 3 nos):
-#   CLIENT_HOST=user@node0 KIDDS_HOST=user@node1 SERVER_HOST=user@node2 ./scripts/collect_slow_dataset.sh
+# Uso (rodar da estacao de trabalho, apos /local/setup-state/done nos nos):
+#   CLIENT_HOST=user@client ATTACKER_HOST=user@attacker KIDDS_HOST=user@kidds SERVER_HOST=user@server ./scripts/collect_slow_dataset.sh
+#   (ATTACKER_HOST aceita lista separada por espaco para multiplos atacantes; default = CLIENT_HOST)
 set -euo pipefail
 
 CLIENT_HOST="${CLIENT_HOST:?Ex: user@ms1106.utah.cloudlab.us}"
+ATTACKER_HOST="${ATTACKER_HOST:-$CLIENT_HOST}"
 KIDDS_HOST="${KIDDS_HOST:?Ex: user@ms1112.utah.cloudlab.us}"
 SERVER_HOST="${SERVER_HOST:?Ex: user@ms1117.utah.cloudlab.us}"
 
@@ -42,6 +44,10 @@ ensure_server_ready() {
   "
   if [ "$ENABLE_QUIC" = "1" ]; then
     ssh $SSH_OPTS "$CLIENT_HOST" "python3 -c 'import aioquic' 2>/dev/null || pip3 install --break-system-packages -q aioquic || true"
+    for ah in $ATTACKER_HOST; do
+      [ "$ah" = "$CLIENT_HOST" ] && continue
+      ssh $SSH_OPTS "$ah" "python3 -c 'import aioquic' 2>/dev/null || pip3 install --break-system-packages -q aioquic || true"
+    done
     ssh $SSH_OPTS "$SERVER_HOST" "python3 -c 'import aioquic' 2>/dev/null || pip3 install --break-system-packages -q aioquic || true"
   fi
 }
@@ -56,6 +62,10 @@ run_scenario() {
   echo "=== [$name] proto=$proto port=$port vec=$vec iat=${iat}s chunk=${cmin}..${cmax} win=${wmin}..${wmax} extra=${extra} socks=$socks mixed=$mixed ==="
 
   ssh $SSH_OPTS "$CLIENT_HOST" "sudo pkill -f 'slowloris_suite.py|slow_quic_suite.py' 2>/dev/null || true; sudo pkill -x wrk 2>/dev/null || true"
+  for ah in $ATTACKER_HOST; do
+    [ "$ah" = "$CLIENT_HOST" ] && continue
+    ssh $SSH_OPTS "$ah" "sudo pkill -f 'slowloris_suite.py|slow_quic_suite.py' 2>/dev/null || true"
+  done
   ssh $SSH_OPTS "$KIDDS_HOST" "sudo pkill -x tcpdump 2>/dev/null || true; sudo rm -f $pcap_remote; sudo setsid -f tcpdump -i $KIDDS_IF -s 160 -w $pcap_remote '$bpf_filter' </dev/null >/dev/null 2>&1"
   sleep 1
 
@@ -77,20 +87,22 @@ run_scenario() {
     fi
   fi
 
-  # Ataque Slow (HTTP/HTTPS ou QUIC)
+  # Ataque Slow (HTTP/HTTPS ou QUIC) nos nos atacantes configurados
   if [ "$label" = "1" ]; then
     local extra_flags=""
     [[ "$extra" == *"burst"* ]]   && extra_flags+=" --burst-stall"
     [[ "$extra" == *"chunked"* ]] && extra_flags+=" --chunked"
     [[ "$extra" == *"silent"* ]]  && extra_flags+=" --silent"
-    if [ "$proto" = "quic" ]; then
-      ssh $SSH_OPTS "$CLIENT_HOST" \
-        "python3 /local/repository/scripts/slow_quic_suite.py $TARGET_IP --port $port --mode $vec --sockets $socks --interval $iat --chunk-min $cmin --chunk-max $cmax --win-min $wmin --win-max $wmax --duration $dur $extra_flags >/dev/null 2>&1" &
-    else
-      local ssl_flag=""; [ "$port" = "443" ] && ssl_flag="--ssl"
-      ssh $SSH_OPTS "$CLIENT_HOST" \
-        "python3 /local/repository/scripts/slowloris_suite.py $TARGET_IP --port $port --mode $vec --sockets $socks --interval $iat --chunk-min $cmin --chunk-max $cmax --win-min $wmin --win-max $wmax --duration $dur $ssl_flag $extra_flags >/dev/null 2>&1" &
-    fi
+    for ah in $ATTACKER_HOST; do
+      if [ "$proto" = "quic" ]; then
+        ssh $SSH_OPTS "$ah" \
+          "python3 /local/repository/scripts/slow_quic_suite.py $TARGET_IP --port $port --mode $vec --sockets $socks --interval $iat --chunk-min $cmin --chunk-max $cmax --win-min $wmin --win-max $wmax --duration $dur $extra_flags >/dev/null 2>&1" &
+      else
+        local ssl_flag=""; [ "$port" = "443" ] && ssl_flag="--ssl"
+        ssh $SSH_OPTS "$ah" \
+          "python3 /local/repository/scripts/slowloris_suite.py $TARGET_IP --port $port --mode $vec --sockets $socks --interval $iat --chunk-min $cmin --chunk-max $cmax --win-min $wmin --win-max $wmax --duration $dur $ssl_flag $extra_flags >/dev/null 2>&1" &
+      fi
+    done
   fi
 
   sleep "$dur"

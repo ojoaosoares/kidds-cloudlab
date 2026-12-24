@@ -1,13 +1,14 @@
-"""KIDDS benchmark: 3-node topology with an inline inspection appliance.
+"""KIDDS benchmark: 4-node (or multi-attacker) topology with an inline inspection appliance.
 
 Topology:
-  [client] (10.10.1.1) <--- Link 0 ---> [kidds] <--- Link 1 ---> [server] (10.10.2.2)
-                               (10.10.1.2)   (10.10.2.1)
+  [client]      (10.10.1.1)   \
+  [attacker(s)] (10.10.1.11+)  +---> [kidds] (10.10.1.2 / 10.10.2.1) ---> [server] (10.10.2.2)
 
 Roles:
-  - client: generates legitimate traffic (wrk, wrk2, curl) and DDoS/Slowloris attacks.
-  - kidds: inline security middlebox running In-Kernel XDP and AF_XDP Zero-Copy daemons.
-  - server: protected target running high-performance Nginx.
+  - client:   generates legitimate traffic (wrk, wrk2, curl).
+  - attacker: isolated DDoS/Slowloris attack generator(s).
+  - kidds:    inline security middlebox running In-Kernel XDP and AF_XDP Zero-Copy daemons.
+  - server:   protected target running high-performance Nginx.
 
 All nodes boot Ubuntu 24.04, upgrade to the HWE kernel, and execute node-setup.sh.
 Once setup finishes, /local/setup-state/done is created on all nodes.
@@ -24,7 +25,13 @@ pc.defineParameter("kiddsType", "KIDDS Middlebox hardware type",
                    longDescription="Hardware type for KIDDS intermediary appliance (e.g. m510, rs630, r6525, or leave empty for any available).")
 pc.defineParameter("clientType", "Client / Generator hardware type",
                    portal.ParameterType.NODETYPE, "",
-                   longDescription="Hardware type for load/attack generator.")
+                   longDescription="Hardware type for benign load generator.")
+pc.defineParameter("attackerType", "Attacker hardware type",
+                   portal.ParameterType.NODETYPE, "",
+                   longDescription="Hardware type for isolated attack generator(s) (leave empty for any available).")
+pc.defineParameter("numAttackers", "Number of attacker nodes",
+                   portal.ParameterType.INTEGER, 1,
+                   longDescription="Number of isolated attacker nodes (default 1 => 4 nodes total).")
 pc.defineParameter("serverType", "Server hardware type",
                    portal.ParameterType.NODETYPE, "",
                    longDescription="Hardware type for protected backend server.")
@@ -60,26 +67,35 @@ def create_node(name, hw_type, role):
     return node
 
 
-# 1. Instantiate 3 Nodes
+# 1. Instantiate Nodes (client, attacker[s], kidds, server)
 node_client = create_node("client", params.clientType, "client")
 node_kidds  = create_node("kidds",  params.kiddsType,  "kidds")
 node_server = create_node("server", params.serverType, "server")
+attackers = []
+for i in range(1, max(1, int(params.numAttackers)) + 1):
+    aname = "attacker" if i == 1 else "attacker%d" % i
+    # Reuse 'client' setup role so attacker gets Python, wrk, ethtool, and HWE kernel.
+    attackers.append((aname, create_node(aname, params.attackerType, "client"), "10.10.1.%d" % (10 + i)))
 
 if params.topoMode == "p2p":
-    # Two independent point-to-point links (bypasses switch hub / VLAN shortage):
-    # Link 0: Client <-> KIDDS (10.10.1.0/24)
+    # Two independent LAN/Link segments (client/attackers <-> kidds, kidds <-> server):
+    # Link 0: Client + Attackers <-> KIDDS (10.10.1.0/24)
     iface_client_out = node_client.addInterface("if0")
     iface_client_out.addAddress(pg.IPv4Address("10.10.1.1", "255.255.255.0"))
 
     iface_kidds_in = node_kidds.addInterface("if0")
     iface_kidds_in.addAddress(pg.IPv4Address("10.10.1.2", "255.255.255.0"))
 
-    link0 = request.Link("link-client-kidds")
+    link0 = request.LAN("lan-client-kidds") if len(attackers) > 0 else request.Link("link-client-kidds")
     if params.linkSpeed > 0:
         link0.bandwidth = int(params.linkSpeed)
     link0.setNoBandwidthShaping()
     link0.addInterface(iface_client_out)
     link0.addInterface(iface_kidds_in)
+    for _, anode, aip in attackers:
+        aif = anode.addInterface("if0")
+        aif.addAddress(pg.IPv4Address(aip, "255.255.255.0"))
+        link0.addInterface(aif)
 
     # Link 1: KIDDS <-> Server (10.10.2.0/24)
     iface_kidds_out = node_kidds.addInterface("if1")
@@ -115,6 +131,10 @@ else:
         lan.bandwidth = int(params.linkSpeed)
     lan.setNoBandwidthShaping()
     lan.addInterface(iface_client_out)
+    for _, anode, aip in attackers:
+        aif = anode.addInterface("if0")
+        aif.addAddress(pg.IPv4Address(aip, "255.255.255.0"))
+        lan.addInterface(aif)
     lan.addInterface(iface_kidds)
     lan.addInterface(iface_server_in)
     if params.sameSwitch:
