@@ -70,7 +70,9 @@ NGX
       [ "$ah" = "$CLIENT_HOST" ] && continue
       ssh $SSH_OPTS "$ah" "python3 -c 'import aioquic' 2>/dev/null || pip3 install --break-system-packages -q aioquic || true"
     done
-    ssh $SSH_OPTS "$SERVER_HOST" "python3 -c 'import aioquic' 2>/dev/null || sudo pip3 install --break-system-packages -q aioquic || true; sudo pkill -f '[h]3_echo_server.py' 2>/dev/null || true; sudo setsid -f python3 /local/repository/scripts/h3_echo_server.py --host $TARGET_IP --port $QUIC_PORT </dev/null >/tmp/h3_srv.log 2>&1; sleep 0.5"
+    ssh $SSH_OPTS "$SERVER_HOST" "python3 -c 'import aioquic' 2>/dev/null || sudo pip3 install --break-system-packages -q aioquic || true"
+    ssh $SSH_OPTS "$SERVER_HOST" "sudo pkill -f '[h]3_echo_server.py' 2>/dev/null || true"
+    ssh $SSH_OPTS "$SERVER_HOST" "sudo setsid -f python3 /local/repository/scripts/h3_echo_server.py --host $TARGET_IP --port $QUIC_PORT </dev/null >/tmp/h3_srv.log 2>&1; sleep 0.5"
   fi
 }
 
