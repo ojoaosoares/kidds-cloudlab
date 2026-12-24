@@ -31,7 +31,7 @@ echo "[+] Middlebox iface: $KIDDS_IF"
 
 ensure_server_ready() {
   # Configura roteamento L3 pelo middlebox kidds (10.10.1.2 <-> 10.10.2.1)
-  ssh $SSH_OPTS "$KIDDS_HOST" "sudo sysctl -qw net.ipv4.ip_forward=1"
+  ssh $SSH_OPTS "$KIDDS_HOST" "KIF=\$(ip -o -4 addr show | awk '/10\.10\.1\.2/{print \$2; exit}'); sudo sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.send_redirects=0; sudo ip route replace 10.10.1.0/24 dev \$KIF src 10.10.1.2; sudo ip route replace 10.10.2.0/24 dev \$KIF src 10.10.2.1"
   ssh $SSH_OPTS "$CLIENT_HOST" "IF=\$(ip -o -4 addr show | awk '/10\.10\.1\./{print \$2; exit}'); sudo ip route replace 10.10.2.0/24 via 10.10.1.2 dev \$IF"
   for ah in $ATTACKER_HOST; do
     [ "$ah" = "$CLIENT_HOST" ] && continue
