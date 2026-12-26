@@ -117,6 +117,25 @@ run_scenario() {
         ssh $SSH_OPTS "$CLIENT_HOST" "bash -c 'for i in \$(seq 1 8); do curl -sk --limit-rate 4k -m $dur ${scheme}://${TARGET_IP}:${port}/large.bin -o /dev/null & done; wait'" &
       elif [ "$vec" = "benign_slow_upload" ]; then
         ssh $SSH_OPTS "$CLIENT_HOST" "bash -c 'dd if=/dev/zero of=/tmp/up_256k.bin bs=1K count=256 status=none; for i in \$(seq 1 8); do curl -sk -T /tmp/up_256k.bin --limit-rate 5k -m $dur ${scheme}://${TARGET_IP}:${port}/ -o /dev/null & done; wait'" &
+      elif [ "$vec" = "benign_download" ]; then
+        ssh $SSH_OPTS "$CLIENT_HOST" "bash -c 'end=\$((\$(date +%s)+$dur)); for i in \$(seq 1 8); do (while [ \$(date +%s) -lt \$end ]; do curl -sk -m 4 ${scheme}://${TARGET_IP}:${port}/large.bin -o /dev/null; done) & done; wait'" &
+      elif [ "$vec" = "benign_browsing" ]; then
+        ssh $SSH_OPTS "$CLIENT_HOST" "python3 -c '
+import time, random, urllib.request, ssl
+ctx = ssl._create_unverified_context()
+end = time.time() + $dur
+import threading
+def worker():
+    while time.time() < end:
+        try:
+            u = f\"${scheme}://${TARGET_IP}:${port}/\" + (\"large.bin\" if random.random()<0.3 else \"\")
+            urllib.request.urlopen(u, context=ctx, timeout=4).read(65536)
+        except Exception: pass
+        time.sleep(random.uniform(0.1, 2.0))
+ts = [threading.Thread(target=worker, daemon=True) for _ in range(16)]
+[t.start() for t in ts]; [t.join() for t in ts]'" &
+      elif [ "$vec" = "benign_upload_normal" ]; then
+        ssh $SSH_OPTS "$CLIENT_HOST" "bash -c 'dd if=/dev/zero of=/tmp/up_256k.bin bs=1K count=256 status=none; end=\$((\$(date +%s)+$dur)); for i in \$(seq 1 8); do (while [ \$(date +%s) -lt \$end ]; do curl -sk -T /tmp/up_256k.bin -m 4 ${scheme}://${TARGET_IP}:${port}/ -o /dev/null; done) & done; wait'" &
       fi
     fi
   fi
@@ -151,13 +170,16 @@ run_scenario() {
 
 ensure_server_ready
 
-# 1) Benignos HTTP/80 e HTTPS/443 (inclui download lento e upload lento legitimos)
+# 1) Benignos HTTP/80 e HTTPS/443 (inclui download, navegacao think-time, upload normal e lentos)
 for PORT in 80 443; do
   PROTO="http"; [ "$PORT" = "443" ] && PROTO="tls"
-  run_scenario "${PROTO}_benign_fast"        "$PROTO" "$PORT" "benign_fast"        "0" "0" "0" "0" "0" "none" "64" "0" "0" "$DUR_BEN"
-  run_scenario "${PROTO}_benign_close"       "$PROTO" "$PORT" "benign_close"       "0" "0" "0" "0" "0" "none" "32" "0" "0" "$DUR_BEN"
-  run_scenario "${PROTO}_benign_slow_mobile" "$PROTO" "$PORT" "benign_slow_mobile" "0" "0" "0" "0" "0" "none" "8"  "0" "0" "$DUR_BEN"
-  run_scenario "${PROTO}_benign_slow_upload" "$PROTO" "$PORT" "benign_slow_upload" "0" "0" "0" "0" "0" "none" "8"  "0" "0" "$DUR_BEN"
+  run_scenario "${PROTO}_benign_fast"          "$PROTO" "$PORT" "benign_fast"          "0" "0" "0" "0" "0" "none" "64" "0" "0" "$DUR_BEN"
+  run_scenario "${PROTO}_benign_close"         "$PROTO" "$PORT" "benign_close"         "0" "0" "0" "0" "0" "none" "32" "0" "0" "$DUR_BEN"
+  run_scenario "${PROTO}_benign_download"      "$PROTO" "$PORT" "benign_download"      "0" "0" "0" "0" "0" "none" "8"  "0" "0" "$DUR_BEN"
+  run_scenario "${PROTO}_benign_browsing"      "$PROTO" "$PORT" "benign_browsing"      "0" "0" "0" "0" "0" "none" "16" "0" "0" "$DUR_BEN"
+  run_scenario "${PROTO}_benign_upload_normal" "$PROTO" "$PORT" "benign_upload_normal" "0" "0" "0" "0" "0" "none" "8"  "0" "0" "$DUR_BEN"
+  run_scenario "${PROTO}_benign_slow_mobile"   "$PROTO" "$PORT" "benign_slow_mobile"   "0" "0" "0" "0" "0" "none" "8"  "0" "0" "$DUR_BEN"
+  run_scenario "${PROTO}_benign_slow_upload"   "$PROTO" "$PORT" "benign_slow_upload"   "0" "0" "0" "0" "0" "none" "8"  "0" "0" "$DUR_BEN"
 done
 
 # 2) Ataques Slow HTTP/80 e HTTPS/443
@@ -187,14 +209,20 @@ for PORT in 80 443; do
   done
   run_scenario "${PROTO}_body_chunked_burst" "$PROTO" "$PORT" "body" "1.0" "1" "64" "0" "0" "burst,chunked" "100" "1" "1" "$DUR_ATK"
 
-  # 2c) read (Slow Read): varia janela (micro, moderada, stealth) + IAT
-  for WRANGE in "256:512" "1024:4096" "16384:32768"; do
-    WMIN="${WRANGE%%:*}"; WMAX="${WRANGE##*:}"
-    for IAT in 0.25 1.0 5.0; do
-      run_scenario "${PROTO}_read_w${WMIN}-${WMAX}_iat${IAT}_pure"  "$PROTO" "$PORT" "read" "$IAT" "1" "32" "$WMIN" "$WMAX" "none" "100" "0" "1" "$DUR_ATK"
-      run_scenario "${PROTO}_read_w${WMIN}-${WMAX}_iat${IAT}_mixed" "$PROTO" "$PORT" "read" "$IAT" "1" "32" "$WMIN" "$WMAX" "none" "100" "1" "1" "$DUR_ATK"
+  # 2d) Servidor com timeout curto (3s) -> gera reconexao continua com fin==syn
+  ssh $SSH_OPTS "$SERVER_HOST" "sudo tee /etc/nginx/conf.d/short_timeout.conf >/dev/null <<'TO'
+client_header_timeout 3s;
+client_body_timeout 3s;
+send_timeout 3s;
+TO
+sudo systemctl reload nginx"
+  for VEC in headers body read mixed; do
+    for IAT in 0.25 1.0 4.0; do
+      run_scenario "${PROTO}_shortto_${VEC}_iat${IAT}_pure"  "$PROTO" "$PORT" "$VEC" "$IAT" "1" "64" "256" "2048" "none" "100" "0" "1" "$DUR_ATK"
+      run_scenario "${PROTO}_shortto_${VEC}_iat${IAT}_mixed" "$PROTO" "$PORT" "$VEC" "$IAT" "1" "64" "256" "2048" "none" "100" "1" "1" "$DUR_ATK"
     done
   done
+  ssh $SSH_OPTS "$SERVER_HOST" "sudo rm -f /etc/nginx/conf.d/short_timeout.conf && sudo systemctl reload nginx"
 done
 
 # 3) QUIC / HTTP/3 (porta 4433) - requer servidor HTTP/3 escutando em $TARGET_IP:$QUIC_PORT
