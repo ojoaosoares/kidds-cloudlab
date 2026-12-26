@@ -209,6 +209,15 @@ for PORT in 80 443; do
   done
   run_scenario "${PROTO}_body_chunked_burst" "$PROTO" "$PORT" "body" "1.0" "1" "64" "0" "0" "burst,chunked" "100" "1" "1" "$DUR_ATK"
 
+  # 2c) read (Slow Read): varia janela (micro, moderada, stealth) + IAT
+  for WRANGE in "256:512" "1024:4096" "16384:32768"; do
+    WMIN="${WRANGE%%:*}"; WMAX="${WRANGE##*:}"
+    for IAT in 0.25 1.0 5.0; do
+      run_scenario "${PROTO}_read_w${WMIN}-${WMAX}_iat${IAT}_pure"  "$PROTO" "$PORT" "read" "$IAT" "1" "32" "$WMIN" "$WMAX" "none" "100" "0" "1" "$DUR_ATK"
+      run_scenario "${PROTO}_read_w${WMIN}-${WMAX}_iat${IAT}_mixed" "$PROTO" "$PORT" "read" "$IAT" "1" "32" "$WMIN" "$WMAX" "none" "100" "1" "1" "$DUR_ATK"
+    done
+  done
+
   # 2d) Servidor com timeout curto (3s) -> gera reconexao continua com fin==syn
   ssh $SSH_OPTS "$SERVER_HOST" "sudo tee /etc/nginx/conf.d/short_timeout.conf >/dev/null <<'TO'
 client_header_timeout 3s;
